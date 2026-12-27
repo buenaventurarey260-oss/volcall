@@ -85,7 +85,7 @@ write_file(f"{PROJECT_DIR}/AndroidManifest.xml", r'''
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.reybuenaventura.volcall"
-    android:versionCode="15"
+    android:versionCode="16"
     android:versionName="2.6">
 
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
@@ -425,6 +425,9 @@ public class Prefs {
 
     public boolean isMissedCallAlertEnabled() { return sp.getBoolean("missedCallAlertEnabled", false); }
     public void setMissedCallAlertEnabled(boolean v) { sp.edit().putBoolean("missedCallAlertEnabled", v).apply(); }
+
+    public String getLastSeenVersion() { return sp.getString("lastSeenVersion", ""); }
+    public void setLastSeenVersion(String v) { sp.edit().putString("lastSeenVersion", v == null ? "" : v.trim()).apply(); }
 
     public String getDismissedUpdateTag() { return sp.getString("dismissedUpdateTag", ""); }
     public long getDismissedUpdateMs() { return sp.getLong("dismissedUpdateMs", 0L); }
@@ -3600,15 +3603,16 @@ public class UpdateChecker {
                 return pi.versionCode;
             }
         } catch (Throwable ignored) {}
-        return 15L;
+        return 16L;
     }
     public static final String RELEASES_WEB_URL = "https://github.com/" + GITHUB_OWNER + "/" + GITHUB_REPO + "/releases/latest";
     private static final String API_URL = "https://api.github.com/repos/" + GITHUB_OWNER + "/" + GITHUB_REPO + "/releases/latest";
-    private static final long AUTO_CHECK_COOLDOWN_MS = 15L * 60L * 1000L;
+    private static final long AUTO_CHECK_COOLDOWN_MS = 3L * 1000L;
     private static final long DISMISS_COOLDOWN_MS = 24L * 60L * 60L * 1000L;
     private static volatile long lastAutoCheckMs = 0L;
     private static volatile boolean isChecking = false;
     private static volatile boolean isDialogShowing = false;
+    public static volatile String latestFoundTag = "";
 
     public static void checkForUpdate(final Activity act, final boolean manual) {
         if (act == null || act.isFinishing() || act.isDestroyed()) return;
@@ -3666,17 +3670,22 @@ public class UpdateChecker {
                 }
                 final String apkUrl = foundApkUrl;
                 if (compareVersions(tag, curVer) > 0) {
+                    latestFoundTag = tag;
                     boolean suppressed = !manual
                             && tag.equalsIgnoreCase(prefs.getDismissedUpdateTag())
                             && (System.currentTimeMillis() - prefs.getDismissedUpdateMs()) < DISMISS_COOLDOWN_MS;
                     if (!suppressed) {
                         act.runOnUiThread(() -> showUpdateDialog(act, fil, curVer, tag, notes, apkUrl));
                     }
-                } else if (manual) {
-                    act.runOnUiThread(() -> Toast.makeText(act,
-                            fil ? "Pinakabago na ang VolCall (v" + curVer + ")." : "VolCall is up to date (v" + curVer + ").",
-                            Toast.LENGTH_LONG).show());
+                } else {
+                    latestFoundTag = "";
+                    if (manual) {
+                        act.runOnUiThread(() -> Toast.makeText(act,
+                                fil ? "Pinakabago na ang VolCall (v" + curVer + ")." : "VolCall is up to date (v" + curVer + ").",
+                                Toast.LENGTH_LONG).show());
+                    }
                 }
+
             } catch (Throwable t) {
                 prefs.setLastError("UpdateCheck: " + t.getClass().getSimpleName());
                 if (manual) {
@@ -3936,8 +3945,40 @@ public class MainActivity extends Activity {
             }
         }
         renderScreen(false);
-        if (prefs.isSetupDone() && prefs.isAutoCheckUpdatesEnabled()) {
-            UpdateChecker.checkForUpdate(this, false);
+        if (prefs.isSetupDone()) {
+            String curVer = UpdateChecker.getInstalledVersion(this);
+            String seenVer = prefs.getLastSeenVersion();
+            if (!curVer.equals(seenVer)) {
+                prefs.setLastSeenVersion(curVer);
+                if (!seenVer.isEmpty() && !isFinishing() && !isDestroyed()) {
+                    new AlertDialog.Builder(this)
+                            .setTitle(t("VolCall Updated to v" + curVer, "Na-update na ang VolCall sa v" + curVer))
+                            .setMessage(t(
+                                    "You are now running VolCall v" + curVer + ":
+"
+                                    + "• Smart Auto-Speaker on Answer
+"
+                                    + "• Call Duration Voice Summary
+"
+                                    + "• Missed Call Voice Alert
+"
+                                    + "• Faster Automatic Update Checks on App Open",
+                                    "Gamit mo na ngayon ang VolCall v" + curVer + ":
+"
+                                    + "• Smart Auto-Speaker on Answer
+"
+                                    + "• Buod ng Tagal ng Tawag
+"
+                                    + "• Boses na Paalala sa Missed Call
+"
+                                    + "• Mas Mabilis na Automatic Update Check Pagbukas"))
+                            .setPositiveButton(t("OK", "OK"), null)
+                            .show();
+                }
+            }
+            if (prefs.isAutoCheckUpdatesEnabled()) {
+                UpdateChecker.checkForUpdate(this, false);
+            }
         }
     }
 
@@ -4260,6 +4301,19 @@ public class MainActivity extends Activity {
                 : (paused ? t("VolCall Paused", "Naka-pause ang VolCall") : t("VolCall Active", "Aktibo ang VolCall"));
         TextView statusBadge = makeStatusPill(badgeLabel, okActive ? cGreen : cWarn, cCard);
         hero.addView(statusBadge);
+
+        String homeVer = UpdateChecker.getInstalledVersion(this);
+        String newTag = UpdateChecker.latestFoundTag;
+        String verLine = (newTag != null && !newTag.isEmpty())
+                ? t("Version " + homeVer + " • New update available (" + newTag + ")", "Bersyon " + homeVer + " • May bagong update (" + newTag + ")")
+                : t("Version " + homeVer + " • Tap to check updates", "Bersyon " + homeVer + " • I-tap para mag-check ng update");
+        TextView tvHomeVer = new TextView(this);
+        tvHomeVer.setText(verLine);
+        tvHomeVer.setTextColor((newTag != null && !newTag.isEmpty()) ? cAccent : cSub);
+        tvHomeVer.setTextSize(13);
+        tvHomeVer.setPadding(0, dp(6), 0, dp(2));
+        tvHomeVer.setOnClickListener(v -> UpdateChecker.checkForUpdate(this, true));
+        hero.addView(tvHomeVer);
 
         if (!ready) {
             String missing = (!accOk && !notifOk)
